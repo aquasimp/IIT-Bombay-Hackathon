@@ -1,0 +1,474 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  GoldenHour — Serverless Post-Debit Cyber-Fraud Recovery Platform (ap-south-1 Mumbai)
+
+Parameters:
+  EnableReservedConcurrency:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: Keep false on fresh AWS accounts with low Lambda concurrency quotas.
+  ReservedConcurrencyLimit:
+    Type: Number
+    Default: 5
+    MinValue: 1
+  SenderEmail:
+    Type: String
+    Default: ""
+    Description: Verified Amazon SES sender email address.
+  GuardianEmail:
+    Type: String
+    Default: ""
+    Description: Default verified guardian alert email address (DEMO_GUARDIAN_EMAIL).
+  BudgetAlertEmail:
+    Type: String
+    Default: ""
+    Description: Email address to receive AWS Budgets 80% / 100% cost alerts.
+  MonthlyBudgetUsd:
+    Type: Number
+    Default: 15
+    MinValue: 1
+  FrontendOrigin:
+    Type: String
+    Default: "*"
+    Description: Allowed CORS origin for the React frontend (set to Amplify URL in production).
+  BedrockPrimaryModel:
+    Type: String
+    Default: "apac.amazon.nova-micro-v1:0"
+  BedrockFallbackModel:
+    Type: String
+    Default: "apac.amazon.nova-lite-v1:0"
+
+Conditions:
+  UseReservedConcurrency: !Equals [!Ref EnableReservedConcurrency, "true"]
+  HasBudgetEmail: !Not [!Equals [!Ref BudgetAlertEmail, ""]]
+
+Globals:
+  Function:
+    Runtime: python3.12
+    CodeUri: backend/
+    Timeout: 30
+    MemorySize: 512
+    Architectures:
+      - x86_64
+    Tracing: Active
+    Environment:
+      Variables:
+        UPLOADS_BUCKET: !Ref UploadsBucket
+        VAULT_BUCKET: !Ref VaultBucket
+        CASES_TABLE: !Ref CasesTable
+        MULES_TABLE: !Ref MulesTable
+        BEDROCK_PRIMARY_MODEL: !Ref BedrockPrimaryModel
+        BEDROCK_FALLBACK_MODEL: !Ref BedrockFallbackModel
+        SES_SENDER_EMAIL: !Ref SenderEmail
+        DEMO_GUARDIAN_EMAIL: !Ref GuardianEmail
+        FRONTEND_ORIGIN: !Ref FrontendOrigin
+        LAMBDA_MEMORY_MB: "512"
+
+Resources:
+  # =========================================================================
+  # Storage: Two Private S3 Buckets (SSE-S3, Block Public Access ON)
+  # =========================================================================
+  UploadsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      CorsConfiguration:
+        CorsRules:
+          - AllowedHeaders: ["*"]
+            AllowedMethods: ["GET", "PUT", "POST", "HEAD"]
+            AllowedOrigins:
+              - !Ref FrontendOrigin
+            ExposedHeaders: ["ETag"]
+            MaxAge: 3600
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireUserUploadsAfter1Day
+            Prefix: user-uploads/
+            Status: Enabled
+            ExpirationInDays: 1
+          - Id: ExpireTranscribeOutputsAfter1Day
+            Prefix: transcribe-outputs/
+            Status: Enabled
+            ExpirationInDays: 1
+
+  VaultBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      ObjectLockEnabled: true
+      VersioningConfiguration:
+        Status: Enabled
+      ObjectLockConfiguration:
+        ObjectLockEnabled: Enabled
+        Rule:
+          DefaultRetention:
+            Mode: GOVERNANCE
+            Days: 1
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  # =========================================================================
+  # Database: Cases (TTL enabled) + Mules (GSIs on vpa/account/phone, NO TTL)
+  # =========================================================================
+  CasesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: executionId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: executionId
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+
+  MulesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: entity_id
+          AttributeType: S
+        - AttributeName: vpa
+          AttributeType: S
+        - AttributeName: account
+          AttributeType: S
+        - AttributeName: phone
+          AttributeType: S
+      KeySchema:
+        - AttributeName: entity_id
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: vpa-index
+          KeySchema:
+            - AttributeName: vpa
+              KeyType: HASH
+          Projection:
+            ProjectionType: ALL
+        - IndexName: account-index
+          KeySchema:
+            - AttributeName: account
+              KeyType: HASH
+          Projection:
+            ProjectionType: ALL
+        - IndexName: phone-index
+          KeySchema:
+            - AttributeName: phone
+              KeyType: HASH
+          Projection:
+            ProjectionType: ALL
+
+  # =========================================================================
+  # API Gateway REST API: Active X-Ray Tracing + Mandatory Stage Throttling
+  # =========================================================================
+  GoldenHourApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      StageName: prod
+      TracingEnabled: true
+      Cors:
+        AllowMethods: "'GET,POST,OPTIONS'"
+        AllowHeaders: "'Content-Type,Authorization'"
+        AllowOrigin: !Sub "'${FrontendOrigin}'"
+      MethodSettings:
+        - ResourcePath: "/*"
+          HttpMethod: "*"
+          ThrottlingRateLimit: 10
+          ThrottlingBurstLimit: 20
+
+  # =========================================================================
+  # API Lambda Functions (Zero Login Wall, Async Step Functions Pattern)
+  # =========================================================================
+  PresignUploadFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.presign_upload.lambda_handler
+      ReservedConcurrentExecutions: !If [UseReservedConcurrency, !Ref ReservedConcurrencyLimit, !Ref "AWS::NoValue"]
+      Policies:
+        - S3WritePolicy:
+            BucketName: !Ref UploadsBucket
+      Events:
+        PresignApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref GoldenHourApi
+            Path: /uploads/presign
+            Method: POST
+
+  CreateCaseFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.create_case.lambda_handler
+      ReservedConcurrentExecutions: !If [UseReservedConcurrency, !Ref ReservedConcurrencyLimit, !Ref "AWS::NoValue"]
+      Environment:
+        Variables:
+          STATE_MACHINE_ARN: !Ref GoldenHourStateMachine
+      Policies:
+        - S3ReadPolicy:
+            BucketName: !Ref UploadsBucket
+        - StepFunctionsExecutionPolicy:
+            StateMachineName: !GetAtt GoldenHourStateMachine.Name
+      Events:
+        CreateCaseApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref GoldenHourApi
+            Path: /cases
+            Method: POST
+
+  GetCaseFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.get_case.lambda_handler
+      ReservedConcurrentExecutions: !If [UseReservedConcurrency, !Ref ReservedConcurrencyLimit, !Ref "AWS::NoValue"]
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref CasesTable
+        - S3ReadPolicy:
+            BucketName: !Ref VaultBucket
+      Events:
+        GetCaseApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref GoldenHourApi
+            Path: /cases/{executionId}
+            Method: GET
+
+  # =========================================================================
+  # Step Functions Workflow Lambdas
+  # =========================================================================
+  ValidateInputFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.validate_input.lambda_handler
+      ReservedConcurrentExecutions: !If [UseReservedConcurrency, !Ref ReservedConcurrencyLimit, !Ref "AWS::NoValue"]
+      Policies:
+        - S3ReadPolicy:
+            BucketName: !Ref UploadsBucket
+        - DynamoDBCrudPolicy:
+            TableName: !Ref CasesTable
+
+  PaymentEvidenceFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.payment_evidence.lambda_handler
+      Timeout: 45
+      ReservedConcurrentExecutions: !If [UseReservedConcurrency, !Ref ReservedConcurrencyLimit, !Ref "AWS::NoValue"]
+      Policies:
+        - S3ReadPolicy:
+            BucketName: !Ref UploadsBucket
+        - DynamoDBCrudPolicy:
+            TableName: !Ref CasesTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - textract:DetectDocumentText
+              Resource: "*"
+            - Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+                - bedrock:InvokeModelWithResponseStream
+              Resource:
+                - !Sub "arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/apac.amazon.nova-*"
+                - "arn:aws:bedrock:*::foundation-model/amazon.nova-*"
+
+  StartTranscribeFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.start_transcribe.lambda_handler
+      ReservedConcurrentExecutions: !If [UseReservedConcurrency, !Ref ReservedConcurrencyLimit, !Ref "AWS::NoValue"]
+      Policies:
+        - S3CrudPolicy:
+            BucketName: !Ref UploadsBucket
+        - DynamoDBCrudPolicy:
+            TableName: !Ref CasesTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - transcribe:StartTranscriptionJob
+              Resource: "*"
+
+  CheckTranscribeFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.check_transcribe.lambda_handler
+      ReservedConcurrentExecutions: !If [UseReservedConcurrency, !Ref ReservedConcurrencyLimit, !Ref "AWS::NoValue"]
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - transcribe:GetTranscriptionJob
+              Resource: "*"
+
+  AnalyzeTranscriptFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.analyze_transcript.lambda_handler
+      ReservedConcurrentExecutions: !If [UseReservedConcurrency, !Ref ReservedConcurrencyLimit, !Ref "AWS::NoValue"]
+      Policies:
+        - S3ReadPolicy:
+            BucketName: !Ref UploadsBucket
+        - DynamoDBCrudPolicy:
+            TableName: !Ref CasesTable
+
+  StepStatusFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.step_status.lambda_handler
+      ReservedConcurrentExecutions: !If [UseReservedConcurrency, !Ref ReservedConcurrencyLimit, !Ref "AWS::NoValue"]
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref CasesTable
+
+  MuleLookupFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.mule_lookup.lambda_handler
+      ReservedConcurrentExecutions: !If [UseReservedConcurrency, !Ref ReservedConcurrencyLimit, !Ref "AWS::NoValue"]
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref CasesTable
+        - DynamoDBReadPolicy:
+            TableName: !Ref MulesTable
+
+  FanInFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.fan_in.lambda_handler
+      Timeout: 60
+      MemorySize: 1024
+      ReservedConcurrentExecutions: !If [UseReservedConcurrency, !Ref ReservedConcurrencyLimit, !Ref "AWS::NoValue"]
+      Environment:
+        Variables:
+          LAMBDA_MEMORY_MB: "1024"
+      Policies:
+        - S3ReadPolicy:
+            BucketName: !Ref UploadsBucket
+        - DynamoDBCrudPolicy:
+            TableName: !Ref CasesTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - s3:PutObject
+                - s3:PutObjectRetention
+                - s3:GetObject
+              Resource: !Sub "${VaultBucket.Arn}/*"
+            - Effect: Allow
+              Action:
+                - polly:SynthesizeSpeech
+              Resource: "*"
+            - Effect: Allow
+              Action:
+                - ses:SendEmail
+                - ses:SendRawEmail
+              Resource: "*"
+
+  # =========================================================================
+  # Step Functions Standard State Machine (Active X-Ray Tracing)
+  # =========================================================================
+  GoldenHourStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Type: STANDARD
+      DefinitionUri: statemachine/goldenhour.asl.json
+      DefinitionSubstitutions:
+        ValidateInputFunctionArn: !GetAtt ValidateInputFunction.Arn
+        PaymentEvidenceFunctionArn: !GetAtt PaymentEvidenceFunction.Arn
+        StartTranscribeFunctionArn: !GetAtt StartTranscribeFunction.Arn
+        CheckTranscribeFunctionArn: !GetAtt CheckTranscribeFunction.Arn
+        AnalyzeTranscriptFunctionArn: !GetAtt AnalyzeTranscriptFunction.Arn
+        StepStatusFunctionArn: !GetAtt StepStatusFunction.Arn
+        MuleLookupFunctionArn: !GetAtt MuleLookupFunction.Arn
+        FanInFunctionArn: !GetAtt FanInFunction.Arn
+      Tracing:
+        Enabled: true
+      Policies:
+        - LambdaInvokePolicy:
+            FunctionName: !Ref ValidateInputFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref PaymentEvidenceFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref StartTranscribeFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref CheckTranscribeFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref AnalyzeTranscriptFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref StepStatusFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref MuleLookupFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref FanInFunction
+
+  # =========================================================================
+  # Cost Hygiene: AWS Budgets Alarm
+  # =========================================================================
+  GoldenHourMonthlyBudget:
+    Type: AWS::Budgets::Budget
+    Condition: HasBudgetEmail
+    Properties:
+      Budget:
+        BudgetName: !Sub "${AWS::StackName}-monthly-guard"
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit:
+          Amount: !Ref MonthlyBudgetUsd
+          Unit: USD
+      NotificationsWithSubscribers:
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 80
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref BudgetAlertEmail
+        - Notification:
+            NotificationType: FORECASTED
+            ComparisonOperator: GREATER_THAN
+            Threshold: 100
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref BudgetAlertEmail
+
+Outputs:
+  ApiBaseUrl:
+    Description: API Gateway REST endpoint URL
+    Value: !Sub "https://${GoldenHourApi}.execute-api.${AWS::Region}.amazonaws.com/prod"
+  UploadsBucketName:
+    Description: Private uploads S3 bucket
+    Value: !Ref UploadsBucket
+  VaultBucketName:
+    Description: Private Object Lock Governance vault S3 bucket
+    Value: !Ref VaultBucket
+  CasesTableName:
+    Description: DynamoDB Cases table
+    Value: !Ref CasesTable
+  MulesTableName:
+    Description: DynamoDB Mules graph table
+    Value: !Ref MulesTable
+  StateMachineArn:
+    Description: Step Functions Standard State Machine ARN
+    Value: !Ref GoldenHourStateMachine
+  Region:
+    Description: Deployment AWS region
+    Value: !Ref AWS::Region

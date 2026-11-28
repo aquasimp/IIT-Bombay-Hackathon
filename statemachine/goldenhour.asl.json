@@ -1,0 +1,265 @@
+{
+  "Comment": "GoldenHour post-debit cyber-fraud recovery Standard Workflow (ap-south-1)",
+  "TimeoutSeconds": 300,
+  "StartAt": "ValidateInput",
+  "States": {
+    "ValidateInput": {
+      "Type": "Task",
+      "Resource": "${ValidateInputFunctionArn}",
+      "Next": "EvidenceAndAudioParallel"
+    },
+    "EvidenceAndAudioParallel": {
+      "Type": "Parallel",
+      "ResultPath": "$.parallel_results",
+      "Branches": [
+        {
+          "StartAt": "CheckHasImage",
+          "States": {
+            "CheckHasImage": {
+              "Type": "Choice",
+              "Choices": [
+                {
+                  "Variable": "$.has_image",
+                  "BooleanEquals": true,
+                  "Next": "ExtractPaymentEvidence"
+                }
+              ],
+              "Default": "PaymentEvidenceSkipped"
+            },
+            "ExtractPaymentEvidence": {
+              "Type": "Task",
+              "Resource": "${PaymentEvidenceFunctionArn}",
+              "Catch": [
+                {
+                  "ErrorEquals": ["States.ALL"],
+                  "ResultPath": "$.errorInfo",
+                  "Next": "MarkPaymentFailed"
+                }
+              ],
+              "End": true
+            },
+            "MarkPaymentFailed": {
+              "Type": "Task",
+              "Resource": "${StepStatusFunctionArn}",
+              "Parameters": {
+                "executionId.$": "$.executionId",
+                "step": "payment_evidence",
+                "status": "failed",
+                "error.$": "$.errorInfo.Cause"
+              },
+              "End": true
+            },
+            "PaymentEvidenceSkipped": {
+              "Type": "Pass",
+              "Result": {
+                "branch": "payment_evidence",
+                "status": "skipped",
+                "step": "payment_evidence"
+              },
+              "ResultPath": "$.skipInfo",
+              "Next": "RecordPaymentSkipped"
+            },
+            "RecordPaymentSkipped": {
+              "Type": "Task",
+              "Resource": "${StepStatusFunctionArn}",
+              "Parameters": {
+                "executionId.$": "$.executionId",
+                "step": "payment_evidence",
+                "status": "skipped",
+                "reason": "No imageKey supplied"
+              },
+              "End": true
+            }
+          }
+        },
+        {
+          "StartAt": "CheckHasAudio",
+          "States": {
+            "CheckHasAudio": {
+              "Type": "Choice",
+              "Choices": [
+                {
+                  "Variable": "$.has_audio",
+                  "BooleanEquals": true,
+                  "Next": "StartTranscribe"
+                }
+              ],
+              "Default": "AudioAnalysisSkipped"
+            },
+            "StartTranscribe": {
+              "Type": "Task",
+              "Resource": "${StartTranscribeFunctionArn}",
+              "ResultPath": "$.transcribe",
+              "Catch": [
+                {
+                  "ErrorEquals": ["States.ALL"],
+                  "ResultPath": "$.errorInfo",
+                  "Next": "MarkAudioFailed"
+                }
+              ],
+              "Next": "WaitTranscribe"
+            },
+            "WaitTranscribe": {
+              "Type": "Wait",
+              "Seconds": 10,
+              "Next": "CheckTranscribe"
+            },
+            "CheckTranscribe": {
+              "Type": "Task",
+              "Resource": "${CheckTranscribeFunctionArn}",
+              "InputPath": "$.transcribe",
+              "ResultPath": "$.transcribe",
+              "Catch": [
+                {
+                  "ErrorEquals": ["States.ALL"],
+                  "ResultPath": "$.errorInfo",
+                  "Next": "MarkAudioFailed"
+                }
+              ],
+              "Next": "TranscribeStatusChoice"
+            },
+            "TranscribeStatusChoice": {
+              "Type": "Choice",
+              "Choices": [
+                {
+                  "Variable": "$.transcribe.jobStatus",
+                  "StringEquals": "COMPLETED",
+                  "Next": "AnalyzeTranscript"
+                },
+                {
+                  "Variable": "$.transcribe.jobStatus",
+                  "StringEquals": "FAILED",
+                  "Next": "MarkAudioJobFailed"
+                },
+                {
+                  "Variable": "$.transcribe.timedOut",
+                  "BooleanEquals": true,
+                  "Next": "MarkAudioTimedOut"
+                }
+              ],
+              "Default": "WaitTranscribe"
+            },
+            "AnalyzeTranscript": {
+              "Type": "Task",
+              "Resource": "${AnalyzeTranscriptFunctionArn}",
+              "InputPath": "$.transcribe",
+              "Catch": [
+                {
+                  "ErrorEquals": ["States.ALL"],
+                  "ResultPath": "$.errorInfo",
+                  "Next": "MarkAudioFailed"
+                }
+              ],
+              "End": true
+            },
+            "MarkAudioJobFailed": {
+              "Type": "Task",
+              "Resource": "${StepStatusFunctionArn}",
+              "Parameters": {
+                "executionId.$": "$.executionId",
+                "step": "call_audio",
+                "status": "failed",
+                "start_ms.$": "$.transcribe.start_ms",
+                "error.$": "$.transcribe.failureReason"
+              },
+              "End": true
+            },
+            "MarkAudioTimedOut": {
+              "Type": "Task",
+              "Resource": "${StepStatusFunctionArn}",
+              "Parameters": {
+                "executionId.$": "$.executionId",
+                "step": "call_audio",
+                "status": "failed",
+                "start_ms.$": "$.transcribe.start_ms",
+                "error": "Transcribe polling exceeded max iteration guard (18 x 10s)"
+              },
+              "End": true
+            },
+            "MarkAudioFailed": {
+              "Type": "Task",
+              "Resource": "${StepStatusFunctionArn}",
+              "Parameters": {
+                "executionId.$": "$.executionId",
+                "step": "call_audio",
+                "status": "failed",
+                "error.$": "$.errorInfo.Cause"
+              },
+              "End": true
+            },
+            "AudioAnalysisSkipped": {
+              "Type": "Pass",
+              "Result": {
+                "branch": "call_audio",
+                "status": "skipped",
+                "step": "call_audio"
+              },
+              "ResultPath": "$.skipInfo",
+              "Next": "RecordAudioSkipped"
+            },
+            "RecordAudioSkipped": {
+              "Type": "Task",
+              "Resource": "${StepStatusFunctionArn}",
+              "Parameters": {
+                "executionId.$": "$.executionId",
+                "step": "call_audio",
+                "status": "skipped",
+                "reason": "No audioKey supplied"
+              },
+              "End": true
+            }
+          }
+        }
+      ],
+      "Next": "MuleGraphLookup"
+    },
+    "MuleGraphLookup": {
+      "Type": "Task",
+      "Resource": "${MuleLookupFunctionArn}",
+      "ResultPath": "$.mule_result",
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.errorInfo",
+          "Next": "MarkMuleFailed"
+        }
+      ],
+      "Next": "FanInRecovery"
+    },
+    "MarkMuleFailed": {
+      "Type": "Task",
+      "Resource": "${StepStatusFunctionArn}",
+      "Parameters": {
+        "executionId.$": "$.executionId",
+        "step": "mule_graph",
+        "status": "failed",
+        "error.$": "$.errorInfo.Cause"
+      },
+      "ResultPath": "$.mule_result",
+      "Next": "FanInRecovery"
+    },
+    "FanInRecovery": {
+      "Type": "Task",
+      "Resource": "${FanInFunctionArn}",
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.errorInfo",
+          "Next": "MarkFanInFailed"
+        }
+      ],
+      "End": true
+    },
+    "MarkFanInFailed": {
+      "Type": "Task",
+      "Resource": "${StepStatusFunctionArn}",
+      "Parameters": {
+        "executionId.$": "$.executionId",
+        "step": "fan_in",
+        "status": "failed",
+        "error.$": "$.errorInfo.Cause"
+      },
+      "End": true
+    }
+  }
+}

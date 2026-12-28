@@ -33,12 +33,12 @@ Computed directly by `backend/common/costing.py:calculate_run_cost`:
 - Polly Neural (`260 Hindi chars`): `$0.004160` (`$4.16 / 1,000`)
 - Step Functions (`12 state transitions`): `$0.000342` (`$0.34 / 1,000`)
 - API Gateway REST (`15 requests incl. 2s polling`): `$0.000053` (`$0.05 / 1,000`)
-- S3 (`7 PUT, 4 GET`): `$0.000037` (`$0.04 / 1,000`)
+- S3 (`7 PUT, 3 GET` metered in `fan_in.py`): `$0.000036` (`$0.0362 / 1,000`; note `analyze_transcript.py` performs an additional transcript GET not summed into `fan_in.py`)
 - Lambda (`5 invocations, 2,500 ms @ 512 MB`): `$0.000022` (`$0.02 / 1,000`)
 - DynamoDB (`8 WRU, 7 RRU`): `$0.000007` (`$0.01 / 1,000`)
 - SES (`1 guardian alert`): `$0.000100` (`$0.10 / 1,000`)
 - X-Ray (`1 trace stored`): `$0.000005` (`$0.01 / 1,000`)
-- **Total Scenario 1:** **`$0.009258 / run` = `$9.26` per 1,000 runs** (~₹0.78 per victim case at ~84 INR/USD; note India 18% GST applies separately on AWS invoices).
+- **Total Scenario 1:** **`$0.009257 / run` = `$9.26` per 1,000 runs** (~₹0.78 per victim case at ~84 INR/USD; note India 18% GST applies separately on AWS invoices).
 
 ### Scenario 2 — Fake KYC Mule-Linked Debit (Screenshot Only + Polly Neural + SES)
 - Audio skipped (`$0.00` Transcribe), 8 SFN transitions, 10 API requests.

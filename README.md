@@ -64,7 +64,7 @@ To deploy to AWS `ap-south-1` (creates billable resources), copy [`.env.example`
 - **Circular evaluation caveat:** [`eval/dataset.json`](eval/dataset.json) contains 40 synthetic samples (`20 upi_ocr`, `10 scam_transcript`, `10 benign`) with a hardcoded `mule_hit` field on every sample (11 of the 21 `is_scam=true` samples have no transcript and rely on `mule_hit: true`). [`eval/run_eval.py`](eval/run_eval.py) passes that hardcoded `mule_hit` straight into `compute_verdict`, so those cases do not test real extraction or graph lookup. OCR evaluation runs regex over clean synthetic `ocr_text` strings, not images through Textract or Bedrock Nova.
 - **Cost telemetry caveats:** `backend/handlers/fan_in.py` populates `metered_usage` with hardcoded counts for `lambda_invocations` (6/5), `sfn_transitions` (12/8), `dynamodb_wru` (8/7), `dynamodb_rru` (+5/+4), and `api_requests` (15/10). Because `FanInFunction` overrides `LAMBDA_MEMORY_MB` to `1024` while the other Lambdas run at `512` MB, `calculate_run_cost` multiplies aggregated `total_lambda_ms` across all Lambdas by 1024 MB.
 - **Security and error-handling gaps:** API Gateway has no authorizer configured, and `template.yaml` defaults `FrontendOrigin` CORS to `*`. In `backend/handlers/fan_in.py`, `_send_guardian_alert` interpolates `execution_id` and `quick_read` fields into `html_body` without HTML escaping. `ValidateInput` in `statemachine/goldenhour.asl.json` has no `Catch` block.
-- **CI / licensing:** GitHub Actions CI is not configured, and licensing has not been chosen yet.
+- **CI:** GitHub Actions CI is not configured. **License:** [Apache-2.0](LICENSE).
 
 ## Docs
 

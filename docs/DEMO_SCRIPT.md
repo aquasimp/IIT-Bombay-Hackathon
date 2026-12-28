@@ -10,7 +10,7 @@
 
 ## `[0:25 – 0:40]` Serverless Architecture (15s)
 
-> *(Show Mermaid architecture slide / README diagram)*
+> *(Show the workflow flow from the README or AWS Step Functions console)*
 > "A single non-interactive SAM template deploys an API Gateway with stage throttling and X-Ray, two private SSE-S3 buckets—one with 1-day `user-uploads/` expiry and an Object Lock Governance vault—DynamoDB tables for atomic step traces and mule GSIs, and an asynchronous Step Functions Standard workflow: parallel **Textract + Bedrock Nova Micro** and **Transcribe `hi-IN` + deterministic rules**, followed by **Mule Graph lookup** and a **Fan-In** generating two PDFs, Polly Hindi audio, SHA-256 vault sealing, and SES guardian alerts."
 
 ## `[0:40 – 2:10]` Live Run + AWS Console Flash (90s)

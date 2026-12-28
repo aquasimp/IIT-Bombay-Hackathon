@@ -12,11 +12,11 @@
 | **Amazon Transcribe (`hi-IN`)** | Native Hindi/Hinglish async speech-to-text triggered via `StartTranscriptionJob` + 10s ASL Wait loop (no sleeping Lambdas) | Running Whisper in Lambda/GPU EC2 (high RAM/cost) | `$3.0000` (30s audio/run; `$0.00` when skipped) |
 | **Amazon Polly (`Kajal` Neural `hi-IN`)** | Immediate calm, clear Hindi post-debit voice instructions ("ab ye karo") playable directly by distressed victims | Pre-recorded static audio (cannot speak dynamic UTR/amount or verdict-gated guidance) | `$4.1600` (260 chars/run) / `$3.3600` (`LOW` 210 chars) |
 | **Amazon DynamoDB (On-Demand)** | Single-digit ms atomic `update_item` (`SET steps.#step = :v`) preventing parallel race overwrites + GSIs (`vpa`, `account`, `phone`) for instant mule graph lookup + TTL on `cases` only | RDS Aurora Serverless v2 (minimum ACU hourly cost even at zero traffic) | `$0.0067` (8 WRU, 7 RRU/run) |
-| **Amazon S3 (`uploads` + `vault`)** | SSE-S3 (zero KMS key cost), `user-uploads/` & `transcribe-outputs/` 1-day lifecycle (preserving `samples/`), and `vault` Object Lock **Governance Mode (1-day retention)** + SHA-256 manifest | S3 KMS CMK (`$1/key/mo`) or Object Lock Compliance Mode (cannot delete during hackathon cleanup) | `$0.0366` (7 PUT, 4 GET/run) |
+| **Amazon S3 (`uploads` + `vault`)** | SSE-S3 (zero KMS key cost), `user-uploads/` & `transcribe-outputs/` 1-day lifecycle (preserving `samples/`), and `vault` Object Lock **Governance Mode (1-day retention)** + SHA-256 manifest | S3 KMS CMK (`$1/key/mo`) or Object Lock Compliance Mode (cannot delete during hackathon cleanup) | `$0.0362` (7 PUT, 3 GET/run in `fan_in.py`) |
 | **Amazon SES** | Free-tier-friendly guardian alert emails for `MEDIUM`/`HIGH` verdicts; cleanly skipped on `LOW` | Amazon SNS SMS (higher cost, carrier DLT registration delays in India) | `$0.1000` (1 email/run; `$0.00` on `LOW`) |
 | **AWS X-Ray** | Distributed end-to-end trace IDs surfaced inside the live frontend Trace Drawer | Third-party APM agents (external billing & latency) | `$0.0050` (1 trace stored/run) |
 
-**Total Metered Cost per 1,000 Full Cases (Scenario 1, `ap-south-1`, excluding AWS Free Tier):** **`$9.26` USD** (`$0.009258 / case`). Screenshot-only mule cases cost **`$6.11` / 1,000 runs**; `LOW` verdict cases cost **`$5.21` / 1,000 runs**.
+**Total Metered Cost per 1,000 Full Cases (Scenario 1, `ap-south-1`, excluding AWS Free Tier):** **`$9.26` USD** (`$0.009257 / case`). Screenshot-only mule cases cost **`$6.11` / 1,000 runs**; `LOW` verdict cases cost **`$5.21` / 1,000 runs**.
 
 ## 2. Regional Exception & Runtime Guards
 

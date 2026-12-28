@@ -24,4 +24,3 @@ mobile/.env.local
 *.ipa
 scripts/_generated_samples/
 eval/last_run.json
-GoldenHour_Antigravity_Prompt.md

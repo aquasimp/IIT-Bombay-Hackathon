@@ -1,8 +1,10 @@
 # GoldenHour
 
-GoldenHour is a serverless post-debit cyber-fraud recovery prototype built for the IIT Bombay Techfest × AWS Campus to Cloud hackathon. When someone uploads a payment receipt screenshot (and optionally call audio), an asynchronous workflow extracts transaction details, checks synthetic mule records, drafts a 1930 complaint packet and bank hold letter PDF, generates Hindi guidance audio, and seals artifacts into a hashed S3 Object Lock vault.
+GoldenHour turns a sample payment receipt and optional call recording into a draft complaint, a bank letter and Hindi audio guidance. It demonstrates an AWS Step Functions workflow built for the IIT Bombay Techfest × AWS Campus to Cloud hackathon.
 
-It aims to shorten the window between a suspected fraudulent debit and having copy-ready details (UTR/RRN, beneficiary VPA/account, amount, timestamp) for India's 1930 helpline and remitting bank. Generating documents does not file a complaint or reverse a payment.
+[Demo walkthrough](docs/DEMO_SCRIPT.md) · [Workflow definition](statemachine/goldenhour.asl.json) · [Local tests](#run-locally-no-aws-account-required)
+
+**Use synthetic examples only.** The prototype cannot file a complaint, contact a bank or reverse a transaction. The API has no authorizer. Do not upload personal payment details or deploy it publicly as configured.
 
 ## Architecture flow
 
@@ -38,7 +40,7 @@ python -m pytest backend/tests -q
 python eval/run_eval.py
 ```
 
-Note: `python eval/run_eval.py` overwrites [`docs/EVAL.md`](docs/EVAL.md). See the eval caveat under Limitations before interpreting its scores.
+Note: `python eval/run_eval.py` overwrites [`docs/EVAL.md`](docs/EVAL.md). See [What the tests measure](#what-the-tests-measure) before interpreting the scores.
 
 ## Seed script and AWS deployment
 
@@ -57,14 +59,13 @@ To deploy to AWS `ap-south-1` (creates billable resources), copy [`.env.example`
 | [`frontend/`](frontend/) | `npm install && npm run dev` | `VITE_API_BASE_URL` |
 | [`mobile/`](mobile/) | `npm install && npm start` | `EXPO_PUBLIC_API_BASE_URL` (or enter in-app) |
 
-## Caveats and open gaps
+## What the tests measure
 
-- **Not verified live on AWS:** Local checks cover unit tests and the synthetic eval script; the SAM stack has not been deployed or smoke-tested against live `ap-south-1` services.
-- **Synthetic mule data:** [`scripts/seed.py`](scripts/seed.py) seeds only 5 synthetic mule records (`synthetic: true`) plus synthetic receipt images and TTS audio.
-- **Circular evaluation caveat:** [`eval/dataset.json`](eval/dataset.json) contains 40 synthetic samples (`20 upi_ocr`, `10 scam_transcript`, `10 benign`) with a hardcoded `mule_hit` field on every sample (11 of the 21 `is_scam=true` samples have no transcript and rely on `mule_hit: true`). [`eval/run_eval.py`](eval/run_eval.py) passes that hardcoded `mule_hit` straight into `compute_verdict`, so those cases do not test real extraction or graph lookup. OCR evaluation runs regex over clean synthetic `ocr_text` strings, not images through Textract or Bedrock Nova.
-- **Cost telemetry caveats:** `backend/handlers/fan_in.py` populates `metered_usage` with hardcoded counts for `lambda_invocations` (6/5), `sfn_transitions` (12/8), `dynamodb_wru` (8/7), `dynamodb_rru` (+5/+4), and `api_requests` (15/10). Because `FanInFunction` overrides `LAMBDA_MEMORY_MB` to `1024` while the other Lambdas run at `512` MB, `calculate_run_cost` multiplies aggregated `total_lambda_ms` across all Lambdas by 1024 MB.
-- **Security and error-handling gaps:** API Gateway has no authorizer configured, and `template.yaml` defaults `FrontendOrigin` CORS to `*`. In `backend/handlers/fan_in.py`, `_send_guardian_alert` interpolates `execution_id` and `quick_read` fields into `html_body` without HTML escaping. `ValidateInput` in `statemachine/goldenhour.asl.json` has no `Catch` block.
-- **CI:** GitHub Actions CI is not configured. **License:** [Apache-2.0](LICENSE).
+The [40 synthetic examples](eval/dataset.json) exercise parsing and verdict rules. The evaluator reads clean OCR text and a supplied lookup flag, so the results cannot establish real extraction accuracy or fraud detection performance. The AWS workflow has no documented live smoke test.
+
+Cost figures use estimated service counts and a shared memory assumption. Treat them as examples. Before any deployment, address authentication, CORS, alert HTML escaping and failure handling for the input validation state.
+
+[Automated tests](.github/workflows/checks.yml) · [Apache-2.0](LICENSE)
 
 ## Docs
 

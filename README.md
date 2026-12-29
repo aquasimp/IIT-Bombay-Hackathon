@@ -35,7 +35,7 @@ State machine definition: [`statemachine/goldenhour.asl.json`](statemachine/gold
 Tested with Python 3.11+ (SAM template targets Python 3.12):
 
 ```bash
-python -m pip install -r backend/requirements.txt pytest
+python -m pip install -r backend/requirements-test.txt
 python -m pytest backend/tests -q
 python eval/run_eval.py
 ```
